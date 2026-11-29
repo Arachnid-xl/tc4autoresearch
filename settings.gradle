@@ -1,0 +1,8 @@
+pluginManagement {
+    repositories {
+        maven { url = 'https://maven.minecraftforge.net/' }
+        maven { url = 'https://maven.minecraftforge.net/releases' }
+        gradlePluginPortal()
+    }
+}
+rootProject.name = 'TC4AutoResearch'

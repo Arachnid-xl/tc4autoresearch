@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "entries": [
+    {
+      "key": "TC4AUTO_AUTOMATIC_RESEARCH",
+      "pages": [
+        {
+          "type": "TEXT",
+          "id": "tc4auto:TC4AUTO_AUTOMATIC_RESEARCH/page/1",
+          "page_break": true,
+          "text": {
+            "localized": {
+              "zh_cn": {
+                "text": "自动研究装置：把研究笔记交给本装置，它会自行推演出一条连通路径并摆放要素。\n\n· 按 V：立即解算当前研究笔记。\n· 按住 Shift+V：开启持续研究 —— 之后每放入一张新笔记，装置都会自动接力解算，无需反复按键。\n· 解算完成后可在研究台上回放解算轨迹，逐步查看每一步的摆放与要素消耗。\n\n前置：需先完成「研究精通」与「研究复制」。",
+                "color": "dark_green",
+                "bold": true
+              },
+              "en_us": {
+                "text": "Automatic Research Apparatus: hand it a research note and it works out a connected path on its own, then places the aspects.\n\n· Press V: solve the current research note immediately.\n· Hold Shift+V: enable continuous research — from then on every new note you insert is picked up and solved automatically, no repeated key presses.\n· Once solved, replay the solve trace on the research table to review each placement and its aspect cost step by step.\n\nPrerequisites: Research Mastery and Research Duplication must be completed first.",
+                "color": "dark_green",
+                "bold": true
+              }
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

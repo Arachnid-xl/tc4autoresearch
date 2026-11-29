@@ -1,0 +1,44 @@
+{
+  "format": 1,
+  "categories": [
+    {
+      "key": "BASICS",
+      "background": "thaumcraft:textures/gui/gui_researchback.png",
+      "icon": "thaumcraft:textures/items/thaumonomiconcheat.png",
+      "research": [
+        {
+          "key": "TC4AUTO_AUTOMATIC_RESEARCH",
+          "category": "BASICS",
+          "displayColumn": 5,
+          "displayRow": 6,
+          "parents": [
+            "RESEARCHER2",
+            "RESEARCHDUPE"
+          ],
+          "icon_resource": "tc4auto:textures/misc/r_tc4auto_automatic_research.png",
+          "complexity": 3,
+          "aspects": [
+            { "aspect": "cognitio", "amount": 18 },
+            { "aspect": "praecantatio", "amount": 14 },
+            { "aspect": "auram", "amount": 14 },
+            { "aspect": "permutatio", "amount": 14 },
+            { "aspect": "ordo", "amount": 12 },
+            { "aspect": "fabrico", "amount": 12 },
+            { "aspect": "instrumentum", "amount": 12 }
+          ],
+          "pageCount": 1,
+          "isRound": true,
+          "isSpecial": true,
+          "isHidden": false,
+          "isConcealed": false,
+          "isLost": false,
+          "isStub": false,
+          "isVirtual": false,
+          "isSecondary": false,
+          "isAutoUnlock": false,
+          "warp": 3
+        }
+      ]
+    }
+  ]
+}

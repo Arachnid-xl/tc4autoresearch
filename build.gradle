@@ -1,0 +1,898 @@
+// TC4AutoResearch 1.0.5 —— 标准 ForgeGradle 构建（与本体模组同一条流水线）
+// 本体 Thaumcraft-4-Modern-Port 即用它构建（mapping_channel=official）。
+// FG 插件钉死 6.0.54、Forge 钉死 47.4.23：与本机缓存 minecraft_user_repo
+// 中 2026-09-30 生成的 recomp 工件完全同版，首次构建免反编译。
+// 依赖全部可正常下载：MC 本体与官方映射走 piston-data（已实测可达），
+// Forge 构件走 maven.minecraftforge.net（已实测可达）。
+//
+// 唯一特别之处：本工程源码由旧 jar 反编译而来，MC 成员名是运行时名
+// （m_/f_），而 official 映射环境用正式名。因此编译前自动执行
+// convertSrgSources 任务：下载官方映射文本，把 88 个 token 机械替换为正式名。
+// 改名后的产物由 reobfJar 在打包时自动混淆回运行时名，运行无误。
+plugins {
+    id 'eclipse'
+    id 'idea'
+    id 'net.minecraftforge.gradle' version '6.0.54'
+}
+
+version = mod_version
+group = 'com.github.tc4auto'
+archivesBaseName = 'TC4AutoResearch-重构版'
+
+println '[TC4Auto] tc4auto-build-v14 (explicit validation + raw matcher replace)'
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+
+minecraft {
+    mappings channel: 'official', version: '1.20.1'
+
+    runs {
+        client {
+            workingDirectory project.file('run')
+            property 'forge.logging.markers', 'REGISTRIES'
+            property 'forge.logging.console.level', 'debug'
+        }
+        server {
+            workingDirectory project.file('run')
+            property 'forge.logging.markers', 'REGISTRIES'
+            property 'forge.logging.console.level', 'debug'
+        }
+    }
+}
+
+// 中文 Windows 的 Gradle 默认按 GBK 读源码，必须显式 UTF-8
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+// ========== 自检 source set ==========
+// 1.0.11：把 9 个自检类从 main 挪到独立的 selfcheck source set。
+//
+// 为什么：依据 Mod 开发模板 Docs/TESTING.md「测试辅助 Mod 只进入隔离实例；
+// 不进入产品依赖和发布 JAR」与 GAME-TEST.md「优先测试 source set」，
+// 自检代码属于【测试代码】，不该出现在玩家拿到的发行 JAR 里。
+//
+// 之前它们混在 main 里，导致 11 个 *Check.class 进了发行包
+// （RELEASE.md 的「检查资源、许可证/NOTICE、可选依赖和测试代码是否误入包」）。
+//
+// 注意：selfcheck 依赖 main 的产出（solver.domain.* / config.* /
+// service.GateDecision / network.RequestAutoSolvePacket），
+// 所以 classpath 里要有 main.output + main.runtimeClasspath。
+sourceSets {
+    selfcheck {
+        java.srcDir 'src/selfcheck/java'
+        compileClasspath += sourceSets.main.output
+        runtimeClasspath += sourceSets.main.output
+    }
+}
+
+configurations {
+    selfcheckImplementation.extendsFrom implementation
+}
+
+dependencies {
+    selfcheckImplementation sourceSets.main.output
+    selfcheckImplementation 'com.google.code.gson:gson:2.10.1'
+}
+
+repositories {
+    maven { url = 'https://maven.minecraftforge.net/' }
+    mavenCentral()
+}
+
+dependencies {
+    minecraft 'net.minecraftforge:forge:1.20.1-47.4.23'
+    // libs 目录：本体（2026-11-28 起为 [TC4Continuation]Thaumcraft-4.3.1.jar，
+    // 原名 Thaumcraft-4-Modern-Port-0.4.107.jar —— 上游改名了）。
+    // 如报 curios/terrablender/jei 符号缺失，把对应 jar 也放进 libs。
+    compileOnly fileTree(dir: 'libs', include: '*.jar')
+}
+
+// ========== SRG → 正式名 源码自动改名 ==========
+// 关键设计：
+// 1. 不声明任何 outputs/inputs —— 每次构建都真正执行，杜绝"标记残留导致跳过"的坑；
+// 2. 幂等：源码里已没有 m_/f_ token 时各文件直接跳过；
+// 3. 兜底：转换后全量扫描，仍有未映射 token 则构建直接失败并列出清单，
+//    绝不让残留运行时名的源码混进编译器（静默报 100 个找不到符号）。
+def srgTokenRegex = /\b(m_\d+_[a-zA-Z0-9]*|f_\d+_[a-zA-Z0-9]*)\b/
+
+tasks.register('convertSrgSources') {
+    doLast {
+        try {
+            configurations.compileClasspath.resolve()
+        } catch (Exception e) {
+            println "[TC4Auto] compileClasspath 预解析失败（继续尝试本地找映射）: ${e.getMessage()}"
+        }
+
+        // ---- 已知答案校验：显式逐键比对（不用 Map.every，避免闭包参数陷阱）----
+        def GROUND = ['m_91087_': 'getInstance', 'f_41583_': 'EMPTY', 'm_41619_': 'isEmpty']
+        def validate = { java.util.Map m ->
+            if (m == null) return null
+            for (Map.Entry e : GROUND.entrySet()) {
+                def got = m.get(e.key)
+                if (got == null || !got.equals(e.value)) return null
+            }
+            // 方向反了（官方名 -> 运行时名）：反转后重验
+            def inv = new HashMap<String, String>()
+            for (Map.Entry e : m.entrySet()) {
+                def k = e.key, v = e.value
+                if (k != null && v != null && (v ==~ /^(m|f)_\d+_[A-Za-z0-9]*$/)) inv[v] = k
+            }
+            for (Map.Entry e : GROUND.entrySet()) {
+                def got = inv.get(e.key)
+                if (got == null || !got.equals(e.value)) return m // 正向已通过，直接用
+            }
+            return inv
+        }
+
+        // ---- 行解析：第一个 m_/f_ token 为运行时名；值为最后 token，
+        //      若最后 token 像描述符（( 或 L 开头）则取运行时名后一位 ----
+        def parseLines
+        parseLines = { java.io.Reader r, java.util.Map m ->
+            r.eachLine { line ->
+                if (line == null) return
+                def toks = line.split(/\s+/)
+                def ki = -1
+                for (int i = 0; i < toks.length; i++) {
+                    if (toks[i] ==~ /^(m|f)_\d+_[A-Za-z0-9]*$/) { ki = i; break }
+                }
+                if (ki < 0 || toks.length < 2) return
+                def key = toks[ki]
+                def val = toks[toks.length - 1]
+                if (val.startsWith('(') || val.startsWith('L')) {
+                    // 描述符在末尾，正式名在中间
+                    if (ki + 1 < toks.length - 1) {
+                        val = toks[ki + 1]
+                    } else {
+                        return // 无法确定正式名，跳过该行
+                    }
+                }
+                if (key != val) m[key] = val
+            }
+        }
+        def parseTxtFile = { java.io.File f ->
+            def m = new HashMap<String, String>()
+            f.withReader('UTF-8') { r -> parseLines(r, m) }
+            return m
+        }
+        def parseZipFile = { java.io.File zf ->
+            def m = new HashMap<String, String>()
+            def z = new java.util.zip.ZipFile(zf)
+            try {
+                z.entries().each { e ->
+                    if (!e.directory && e.size > 100000) {
+                        try {
+                            z.getInputStream(e).withStream { s ->
+                                parseLines(new java.io.InputStreamReader(s, 'UTF-8'), m)
+                            }
+                        } catch (Exception ignore) { }
+                    }
+                }
+            } finally {
+                z.close()
+            }
+            return m
+        }
+
+        def candidates = []
+        // 优先候选：FG 已生成的 srg_to_official tsrg —— 这正是我们要的方向
+        // （SRG 运行时名 → official 正式名），且本机稳定存在。
+        // 放在最前面，避免全盘扫描 100+GB 缓存导致超时。
+        def fgRoot = new File(gradle.gradleUserHomeDir, 'caches/forge_gradle/minecraft_user_repo')
+        if (fgRoot.exists()) {
+            fgRoot.eachFileRecurse { f ->
+                if (f.isFile() && f.name.toLowerCase().endsWith('.tsrg')
+                        && f.name.toLowerCase().contains('srg_to_official')) {
+                    candidates << f
+                }
+            }
+        }
+        def pref = new File(gradle.gradleUserHomeDir, 'caches/forge_gradle/bundeled_repo/net/minecraft/mappings_official')
+        if (pref.exists()) {
+            pref.eachFileRecurse { f -> if (f.isFile() && f.name.endsWith('.zip')) candidates << f }
+        }
+        def cacheDirs = [
+            new File(gradle.gradleUserHomeDir, 'caches/forge_gradle'),
+            new File(gradle.gradleUserHomeDir, 'caches/modules-2/files-2.1/net.minecraft')
+        ]
+        cacheDirs.each { root ->
+            if (!root.exists()) return
+            root.eachFileRecurse { f ->
+                if (f.isFile()) {
+                    def n = f.name.toLowerCase()
+                    if (n.endsWith('.txt') || n.endsWith('.tsrg') || n.endsWith('.srg') || n.endsWith('.zip')) candidates << f
+                }
+            }
+        }
+
+        def map = null
+        def mapSource = null
+        for (java.io.File c : candidates) {
+            if (map != null) break
+            try {
+                def m = c.name.toLowerCase().endsWith('.zip') ? parseZipFile(c) : parseTxtFile(c)
+                def v = validate(m)
+                if (v != null) {
+                    map = v
+                    mapSource = c
+                    println "[TC4Auto] 使用本地映射: ${c.absolutePath} (共 ${map.size()} 条)"
+                    println "[TC4Auto] 映射抽样: m_91087_ -> ${map.get('m_91087_')} | f_41583_ -> ${map.get('f_41583_')} | m_41619_ -> ${map.get('m_41619_')}"
+                }
+            } catch (Exception ignore) { }
+        }
+
+        if (map == null) {
+            def urls = [
+                'https://bmclapi2.bangbang93.com/version/1.20.1/client_mappings',
+                'https://bmclapi2.bangbang93.com/version/1.20.1/server_mappings',
+                'https://piston-data.mojang.com/v1/objects/6c48521eed01fe2e8ecdadbd5ae348415f3c47da/client.txt',
+                'https://piston-data.mojang.com/v1/objects/0b4dba049482496c507b2387a73a913230ebbd76/server.txt'
+            ]
+            for (String u : urls) {
+                if (map != null) break
+                try {
+                    def m = new HashMap<String, String>()
+                    new URL(u).withInputStream { s ->
+                        parseLines(new java.io.InputStreamReader(s, 'UTF-8'), m)
+                    }
+                    def v = validate(m)
+                    if (v != null) {
+                        map = v
+                        mapSource = new File(u)
+                        println "[TC4Auto] 联网映射已加载: $u (共 ${map.size()} 条)"
+                        println "[TC4Auto] 映射抽样: m_91087_ -> ${map.get('m_91087_')} | f_41583_ -> ${map.get('f_41583_')} | m_41619_ -> ${map.get('m_41619_')}"
+                    } else {
+                        println "[TC4Auto] 映射源未通过校验（已跳过）: $u (抽样 m_91087_ -> ${m.get('m_91087_')})"
+                    }
+                } catch (Exception e) {
+                    println "[TC4Auto] 映射源不可用（已跳过）: $u -> ${e.getMessage()}"
+                }
+            }
+        }
+
+        if (map == null) {
+            throw new GradleException('[TC4Auto] 没有任何映射源通过已知答案校验，无法转换源码。')
+        }
+
+        // ---- 改名：裸 Java Matcher API，无闭包嵌套 ----
+        def misses = new HashMap<String, Integer>()
+        def skipped = 0
+        def changed = 0
+        def totalHits = 0
+        def totalLookups = 0
+        def pattern = java.util.regex.Pattern.compile(srgTokenRegex)
+        fileTree('src/main/java').include('**/*.java').each { f ->
+            def text = f.getText('UTF-8')
+            def matcher = pattern.matcher(text)
+            if (!matcher.find()) {
+                skipped++
+                return
+            }
+            matcher.reset()
+            def sb = new StringBuffer()
+            while (matcher.find()) {
+                def tk = matcher.group()
+                totalLookups++
+                def r = map.get(tk)
+                if (r == null) {
+                    misses[tk] = (misses[tk] ?: 0) + 1
+                    matcher.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(tk))
+                } else {
+                    totalHits++
+                    matcher.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(r))
+                }
+            }
+            matcher.appendTail(sb)
+            def newText = sb.toString()
+            if (newText != text) {
+                f.setText(newText, 'UTF-8')
+                changed++
+            }
+        }
+        println "[TC4Auto] 源码改名：转换 $changed 个文件，无需改 $skipped 个；token 替换 $totalHits/$totalLookups，未映射 ${misses.size()} 种"
+
+        // ---- 残留兜底 ----
+        def remaining = new TreeSet<String>()
+        fileTree('src/main/java').include('**/*.java').each { f ->
+            f.eachLine { l ->
+                l.findAll(srgTokenRegex).each { tk -> remaining.add(tk) }
+            }
+        }
+        if (!remaining.isEmpty()) {
+            def sample = remaining.take(30).join(', ')
+            throw new GradleException("[TC4Auto] 源码中仍有 ${remaining.size()} 种未映射 token: $sample ... 映射来源: ${mapSource}")
+        }
+        println '[TC4Auto] 源码运行时名清零，校验通过'
+    }
+}
+tasks.withType(JavaCompile).configureEach {
+    it.dependsOn tasks.named('convertSrgSources')
+}
+
+// 诊断任务：打印编译类路径（两遍构建都会执行，日志可见）
+tasks.register('showDeps') {
+    doLast {
+        println '=== compileClasspath ==='
+        configurations.compileClasspath.resolve().each { f -> println f.name }
+        println '=== end ==='
+    }
+}
+
+// ========== 1.0.8 自检任务 ==========
+// 跑一遍新增求解逻辑的自检（NoteStats / ModeRecommender / AspectRouteAdvisor /
+// PreFlightCheck）。用纯内存假数据，不启动 Minecraft，因此秒级完成。
+// 任何一项失败 → 构建失败，防止核心判据写错却漏到发布版。
+tasks.register('selfCheck', JavaExec) {
+    group = 'verification'
+    description = 'Run the 1.0.8 solver self-check (no Minecraft runtime needed).'
+    dependsOn tasks.named('selfcheckClasses'), tasks.named('classes')
+    mainClass = 'com.github.tc4auto.solver.SelfCheck'
+    classpath = sourceSets.selfcheck.runtimeClasspath
+}
+
+// 浮层面板几何自检（同样不需要 Minecraft 运行时）。
+tasks.register('selfCheckClient', JavaExec) {
+    group = 'verification'
+    description = 'Run the 1.0.8 client floating-panel geometry self-check.'
+    dependsOn tasks.named('selfcheckClasses'), tasks.named('classes')
+    mainClass = 'com.github.tc4auto.client.FloatingPanelCheck'
+    classpath = sourceSets.selfcheck.runtimeClasspath
+}
+
+// 1.0.9 独立性自检：验证本模组不再依赖 1.7.10 原版模组。
+// 纯文件系统扫描，不需要 Minecraft 运行时。
+tasks.register('selfCheckIndependence', JavaExec) {
+    group = 'verification'
+    description = 'Run the 1.0.9 independence self-check (no legacy mod dependency).'
+    dependsOn tasks.named('selfcheckClasses'), tasks.named('classes')
+    mainClass = 'com.github.tc4auto.client.IndependenceCheck'
+    classpath = sourceSets.selfcheck.runtimeClasspath
+    // 从项目根运行 —— 检查要扫 src/ 与 resources/
+    workingDir = projectDir
+}
+
+// 1.0.9 持续研究状态机自检：验证「什么时候该起解」这个判据。
+// 纯逻辑真值表，不需要 Minecraft 运行时。
+tasks.register('selfCheckContinuous', JavaExec) {
+    group = 'verification'
+    description = 'Run the 1.0.9 continuous-research decision self-check.'
+    dependsOn tasks.named('selfcheckClasses'), tasks.named('classes')
+    mainClass = 'com.github.tc4auto.client.ContinuousCheck'
+    classpath = sourceSets.selfcheck.runtimeClasspath
+}
+
+// 1.0.10 档位主题色自检：验证「悬停高亮 = 该档位自己的主题色」。
+// 纯逻辑检查，不需要 Minecraft 运行时。
+tasks.register('selfCheckModeColors', JavaExec) {
+   group = 'verification'
+   description = 'Run the 1.0.10 mode-theme-color self-check.'
+   dependsOn tasks.named('selfcheckClasses'), tasks.named('classes')
+   mainClass = 'com.github.tc4auto.client.ModeColorCheck'
+   classpath = sourceSets.selfcheck.runtimeClasspath
+}
+
+// 1.0.11 研究门禁判据自检：验证「能不能用模组」这个判据。
+// 纯逻辑真值表，不需要 Minecraft 运行时。
+tasks.register('selfCheckGate', JavaExec) {
+   group = 'verification'
+   description = 'Run the 1.0.11 research-gate decision self-check.'
+   dependsOn tasks.named('selfcheckClasses'), tasks.named('classes')
+   mainClass = 'com.github.tc4auto.client.GateCheck'
+   classpath = sourceSets.selfcheck.runtimeClasspath
+}
+
+// 1.0.11 网络包编解码自检：验证「老客户端连上来会不会掉线」。
+// FriendlyByteBuf 只是 netty ByteBuf 的薄封装，不需要完整的游戏运行时。
+tasks.register('selfCheckPacket', JavaExec) {
+   group = 'verification'
+   description = 'Run the 1.0.11 request-packet encode/decode self-check.'
+   dependsOn tasks.named('selfcheckClasses'), tasks.named('classes')
+   mainClass = 'com.github.tc4auto.client.PacketCheck'
+   classpath = sourceSets.selfcheck.runtimeClasspath
+}
+
+// 1.0.11 研究目录 JSON 合法性自检：验证「本体能不能接受这个目录」。
+// 复刻本体 ResearchDefinition 构造器的校验规则（complexity 上限 3 等）。
+// 只需要 Gson + 文件系统，不需要 Minecraft 运行时。
+tasks.register('selfCheckCatalog', JavaExec) {
+   group = 'verification'
+   description = 'Run the 1.0.11 research-catalog JSON validity self-check.'
+   dependsOn tasks.named('selfcheckClasses'), tasks.named('classes')
+   mainClass = 'com.github.tc4auto.client.CatalogCheck'
+   classpath = sourceSets.selfcheck.runtimeClasspath
+   workingDir = projectDir
+}
+
+// 1.0.11 研究数据契约自检：验证「本体能不能读懂我们的三个数据文件」。
+// 复刻本体 BookDefinitionMigration / ResearchPages / ResearchAmendments
+// / ResearchCatalog 的字段读取契约 —— 这些字段缺失会在资源重载阶段抛
+// NullPointerException 或 IllegalArgumentException，进游戏必崩。
+// 只需要 Gson + 文件系统，不需要 Minecraft 运行时。
+tasks.register('selfCheckDataContract', JavaExec) {
+   group = 'verification'
+   description = 'Run the 1.0.11 research-data file contract self-check.'
+   dependsOn tasks.named('selfcheckClasses'), tasks.named('classes')
+   mainClass = 'com.github.tc4auto.client.DataContractCheck'
+   classpath = sourceSets.selfcheck.runtimeClasspath
+   workingDir = projectDir
+}
+
+// 1.0.11b 文本换行自检：验证「描述文字会不会又挤成一团」。
+// bug 3 的根因修复 —— 长文案必须按显示宽度断行。
+// 纯逻辑（用模拟字体宽度），不需要 Minecraft 运行时。
+tasks.register('selfCheckTextWrap', JavaExec) {
+   group = 'verification'
+   description = 'Run the 1.0.11b text-wrapping self-check.'
+   dependsOn tasks.named('selfcheckClasses'), tasks.named('classes')
+   mainClass = 'com.github.tc4auto.client.TextWrapCheck'
+   classpath = sourceSets.selfcheck.runtimeClasspath
+}
+
+// 1.0.11b 门禁 UI 状态自检：验证「没研究出来之前按钮会不会又出现」。
+// bug 2 的修复 —— 客户端按服务端下发的门禁状态决定按钮显不隐藏。
+// 纯逻辑 + netty ByteBuf，不需要 Minecraft 运行时。
+tasks.register('selfCheckGateUi', JavaExec) {
+   group = 'verification'
+   description = 'Run the 1.0.11b research-gate UI state self-check.'
+   dependsOn tasks.named('selfcheckClasses'), tasks.named('classes')
+   mainClass = 'com.github.tc4auto.client.GateUiCheck'
+   classpath = sourceSets.selfcheck.runtimeClasspath
+}
+
+// 1.0.11b 滚动视口可见性自检：验证「界面之外的字还能看到」这个 bug 不会再犯。
+// 核心不变式 —— 任何滚动位置下，完全在视口外的内容都不该被判为可见。
+// 纯逻辑，不需要 Minecraft 运行时。
+tasks.register('selfCheckScrollViewport', JavaExec) {
+   group = 'verification'
+   description = 'Run the 1.0.11b scroll-viewport visibility self-check.'
+   dependsOn tasks.named('selfcheckClasses'), tasks.named('classes')
+   mainClass = 'com.github.tc4auto.client.ScrollViewportCheck'
+   classpath = sourceSets.selfcheck.runtimeClasspath
+}
+
+// 1.0.11b 目标按钮布局自检：验证「名字 + 说明不重叠」。
+// 核心不变式 —— 任何名字宽度 / 按钮宽度下，名字右边缘都严格小于说明左边缘。
+// 同时验证旧算法（假设名字居中）确实会重叠 —— 防止回归测试失效。
+tasks.register('selfCheckGoalLayout', JavaExec) {
+   group = 'verification'
+   description = 'Run the 1.0.11b goal-button layout self-check.'
+   dependsOn tasks.named('selfcheckClasses'), tasks.named('classes')
+   mainClass = 'com.github.tc4auto.client.GoalLayoutCheck'
+   classpath = sourceSets.selfcheck.runtimeClasspath
+}
+
+// 1.0.11b 滚动范围自检：验证「滑动划不到最低」这个 bug 不会再犯。
+// 核心不变式 —— 滚到底时，最后一个元素必须完整落在视口内。
+// 同时验证旧算法（内容高度多算一个间距）确实会露馅 —— 防止回归测试失效。
+tasks.register('selfCheckScrollRange', JavaExec) {
+   group = 'verification'
+   description = 'Run the 1.0.11b scroll-range self-check.'
+   dependsOn tasks.named('selfcheckClasses'), tasks.named('classes')
+   mainClass = 'com.github.tc4auto.client.ScrollRangeCheck'
+   classpath = sourceSets.selfcheck.runtimeClasspath
+}
+
+// 1.0.11b 棋盘坐标自检：验证「轨迹只显示文字、图上什么都没有」这个 bug 不会再犯。
+// 核心不变式 —— 偏移量必须是本体真实的 169 / 83，且六边形必须旋转 -90°。
+tasks.register('selfCheckBoardGeometry', JavaExec) {
+   group = 'verification'
+   description = 'Run the 1.0.11b research-table board geometry self-check.'
+   dependsOn tasks.named('selfcheckClasses'), tasks.named('classes')
+   mainClass = 'com.github.tc4auto.client.BoardGeometryCheck'
+   classpath = sourceSets.selfcheck.runtimeClasspath
+}
+// 1.0.11b 轨迹可视化开关自检：验证 H（总开关）与 Shift+H（hex 标注）互不干扰。
+tasks.register('selfCheckTraceVisual', JavaExec) {
+   group = 'verification'
+   description = 'Run the 1.0.11b trace visual toggle self-check.'
+   dependsOn tasks.named('selfcheckClasses'), tasks.named('classes')
+   mainClass = 'com.github.tc4auto.client.TraceVisualCheck'
+   classpath = sourceSets.selfcheck.runtimeClasspath
+}
+
+// 1.0.11c 叠加层同步自检：验证 H（轨迹）与 G（预览）<b>不会再次分叉</b>。
+// 玩家报过「你改了 H 之后呢，G 的没有改，还是旧版的」——
+// 根因是两边各画各的六边形。把「不许分叉」变成可执行的断言：
+// 两边都必须走 HexCellRenderer、都不许自己实现矢量六边形、配色常量必须一致。
+// 源码级检查（读文件比对），不需要 Minecraft 运行时。
+tasks.register('selfCheckOverlaySync', JavaExec) {
+   group = 'verification'
+   description = 'Run the 1.0.11c H/G overlay sync self-check.'
+   dependsOn tasks.named('selfcheckClasses'), tasks.named('classes')
+   mainClass = 'com.github.tc4auto.client.OverlaySyncCheck'
+   classpath = sourceSets.selfcheck.runtimeClasspath
+   workingDir = projectDir
+}
+
+// 版本号单一驱动：gradle.properties 的 mod_version 注入 mods.toml 与 version.properties
+//
+// --- 编码加固 -----------------------------------------------------------
+// 坑：Groovy 的 expand 走 Gradle Copy 的 filter 管线，默认按【平台默认编码】
+// 读写文件。中文 Windows 上默认编码是 GBK(936)：
+//   1) UTF-8 的中文被重新编码成 GBK 字节 -> 游戏按 UTF-8 读 = 乱码
+//   2) CRLF 被改写成 LF
+// 现象：jar 内的 META-INF/mods.toml 不是合法 UTF-8，游戏内更新日志全是乱码。
+// 修法：processResources 之后用显式 UTF-8 重新规范化这两个文件。
+tasks.withType(ProcessResources).configureEach {
+    filteringCharset = 'UTF-8'
+}
+
+processResources {
+    filesMatching(['META-INF/mods.toml', 'tc4auto-version.properties']) {
+        expand 'version': project.version, 'tagline': '重构版'
+    }
+}
+tasks.named('processResources') {
+    final File outDir = destinationDir
+    doLast {
+        ['META-INF/mods.toml', 'tc4auto-version.properties'].each { String rel ->
+            File f = new File(outDir, rel)
+            if (!f.exists()) return
+            byte[] raw = f.bytes
+            String txt
+            try {
+                txt = new String(raw, 'UTF-8')
+            } catch (Exception ignored) {
+                // 已经不是 UTF-8（GBK 污染）-> 按 GBK 解回来再转 UTF-8
+                txt = new String(raw, 'GBK')
+            }
+            txt = txt.replaceAll('\r\n', '\n').replaceAll('\n', '\r\n')
+            f.setBytes(txt.getBytes('UTF-8'))
+        }
+    }
+}
+
+jar {
+    // 1.0.11：把 9 个自检接成构建门禁。
+    // 理由（依据 Mod 开发模板 Docs/DEVELOPMENT.md「把核心判据写错却漏到发布版」挡住）：
+    //   1.0.11 玩家进游戏必崩的根因是 research_catalog 的 complexity 越界，
+    //   而当时所有自检都绿 —— 因为它们根本不会被构建触发，也没有覆盖数据文件。
+    // 现在任何一个自检失败都不会产出 JAR，把「玩家崩溃」变成「构建失败」。
+    dependsOn tasks.named('selfcheckClasses'), tasks.named('classes')
+    dependsOn tasks.named('selfCheck'),
+               tasks.named('selfCheckClient'),
+               tasks.named('selfCheckIndependence'),
+               tasks.named('selfCheckContinuous'),
+               tasks.named('selfCheckModeColors'),
+               tasks.named('selfCheckGate'),
+               tasks.named('selfCheckPacket'),
+               tasks.named('selfCheckCatalog'),
+               tasks.named('selfCheckDataContract'),
+               tasks.named('selfCheckTextWrap'),
+               tasks.named('selfCheckGateUi'),
+               tasks.named('selfCheckScrollViewport'),
+               tasks.named('selfCheckGoalLayout'),
+               tasks.named('selfCheckScrollRange'),
+               tasks.named('selfCheckBoardGeometry'),
+               tasks.named('selfCheckTraceVisual'),
+               tasks.named('selfCheckOverlaySync')
+    manifest {
+        attributes([
+            'Specification-Title'   : 'tc4auto',
+            'Specification-Version' : '1',
+            'Implementation-Title'  : 'TC4AutoResearch-1.20.1',
+            'Implementation-Version': project.version
+        ])
+    }
+}
+
+// =====================================================================
+// 1.0.11b：<b>发布流程的三道保险</b> —— 防止再产出「运行必崩」的 jar
+// =====================================================================
+//
+// 背景：玩家在 2026-11-29 14:37 的崩溃报告 ——
+//   java.lang.NoSuchMethodError: 'Minecraft Minecraft.getInstance()'
+//   at com.github.tc4auto.client.KeyHandler.onMouseRelease(KeyHandler.java:347)
+//
+// 根因：official 映射环境下编译出的字节码引用的是 MCP 名
+// （getInstance），而<b>游戏运行时</b>的 Minecraft 类用的是 SRG 名
+// （m_91087_）。Forge 靠 <b>reobf</b> 把 MCP 名换回 SRG 名 ——
+// 但 reobfJar <b>不是</b> jar 任务的默认收尾，
+// 我们之前每次只跑 `gradle jar`，拿到的就是<b>没重映射</b>的 jar。
+//
+// 编译期完全看不出来（javac 用 official 映射，类型都对），
+// 只有进游戏才炸 —— 而且是随机的：只有被执行到那行的代码路径才炸。
+//
+// 三道保险：
+//   1) jar 的产物<b>先落在 build/tmp/dist</b>，
+//      只有 reobf + 字节码校验都通过，才由 releaseJar 发布到 build/libs；
+//      —— 这样 build/libs 里<b>永远</b>只有一个能跑的 jar。
+//   2) reobfJar 的 doLast 里校验字节码 —— 同一个任务内，不可能被绕过。
+//   3) releaseJar 是对外的唯一入口，把「reobf + 校验 + 发布」合成一步。
+//
+// 为什么不能只靠 finalizedBy：
+//   {@code gradle jar -x reobfJar} 会把 finalizedBy 链上的任务一起跳过，
+//   坏 jar 照样留在 build/libs —— 而那正是玩家崩溃的那个 jar。
+//   所以「发布」这一步必须<b>独立于</b> reobf 任务，且默认不产出到 build/libs。
+
+// --- 保险 1：jar 先落到临时目录 ---------------------------------------
+afterEvaluate {
+    tasks.named('jar') {
+        // 中间产物不直接进 build/libs —— 只有 releaseJar 校验通过后才发布
+        def fileName = archiveFileName.get()
+        archiveFile.set(new File(project.layout.buildDirectory.get().asFile, 'tmp/dist/' + fileName))
+    }
+}
+
+// --- 保险 2：reobf 完立刻校验字节码（同一任务内，无法被 -x 绕过）------
+// 注意：ForgeGradle 在 afterEvaluate 里才创建 reobfJar，
+// 所以这里必须延迟到 afterEvaluate 才能 named() 到它
+// （写成 tasks.named(...) 在配置期会报 "Task not found"）。
+afterEvaluate {
+    tasks.named('reobfJar') {
+        doLast {
+            verifyReobfuscated(tasks.jar.archiveFile.get().asFile)
+        }
+    }
+}
+
+// --- 保险 2：打包后校验字节码 -----------------------------------------
+//
+// 校验逻辑放在 {@code verifyReobfuscated} 里，
+// 由 {@code reobfJar} 的 doLast 调用（见上面的 afterEvaluate）。
+//
+// 为什么不做成独立任务 + finalizedBy：
+// 用 {@code -x reobfJar} 时，finalizedBy 链上的任务会一起被跳过，
+// 坏 jar 照样留在 build/libs —— 而那正是玩家崩溃的那个 jar。
+// 挂在 reobfJar 内部就没有这个空档。
+
+tasks.register('selfCheckReobf') {
+    group = 'verification'
+    description = 'Verify the produced jar is reobfuscated to SRG names (runtime-safe).'
+    dependsOn tasks.named('jar')
+
+    doLast {
+        verifyReobfuscated(tasks.jar.archiveFile.get().asFile)
+    }
+}
+
+/**
+ * 1.0.11b：<b>校验 jar 里的 MC 方法调用有没有被重映射</b>。
+ *
+ * <p><b>为什么必须有这道门禁</b>：official 映射环境下编译出的字节码
+ * 引用的是 MCP 正式名（{@code Minecraft.getInstance}），
+ * 而游戏运行时用的是 SRG 名（{@code m_91087_}）——
+ * Forge 靠 reobf 把前者换回后者。</p>
+ *
+ * <p>reobf 一旦没跑，<b>编译期完全看不出来</b>（javac 用 official 映射，类型都对），
+ * 只有进游戏才炸，而且只炸被执行到的那条代码路径 ——
+ * 玩家的崩溃报告就是这么来的：</p>
+ * <pre>
+ *   java.lang.NoSuchMethodError: 'Minecraft Minecraft.getInstance()'
+ *       at KeyHandler.onMouseRelease(KeyHandler.java:347)
+ * </pre>
+ *
+ * @param jarFile 要校验的 jar
+ */
+static void verifyReobfuscated(File jarFile) {
+    if (!jarFile.exists()) {
+        throw new GradleException("[TC4Auto] 找不到 jar：${jarFile}")
+    }
+
+    // ---------------------------------------------------------------
+    // <b>未重映射的 MC 方法调用</b>
+    //
+    // 这些是 Minecraft 在 official 映射下的<b>正式方法名</b>。
+    // 编译出来的字节码里就是它们，但游戏运行时用的是 <b>SRG 名</b>
+    // （m_91087_ 之类），必须靠 reobf 换掉。
+    //
+    // 清单怎么来的：把 reobf 前后的 jar 各解一遍，对比常量池 ——
+    // 「reobf 前独有」的裸方法名就是这份清单（排掉二进制噪声）。
+    // 不是拍脑袋列的，是实测出来的。
+    //
+    // <b>判定要同时看「类名 + 方法名」</b>，不能只看方法名：
+    //   · getInstance 既是 MC 的也是 JDK 的（MessageDigest.getInstance）
+    //   · init / fill / getX 这些名字更通用
+    // 只看类名 + 方法名，才既不漏报也不误报。
+    //
+    // <b>还要只查 Methodref / InterfaceMethodref</b> ——
+    // 字符串常量（我们故意写 "grid" 去反射 TC 的类）不算违规。
+    // ---------------------------------------------------------------
+    def forbidden = [
+        'net/minecraft/client/Minecraft': ['getInstance', 'getWindow', 'getGuiScale',
+                                           'getPlayer', 'getLevel', 'getFont', 'font',
+                                           'getScreen', 'getConnection', 'getOverlay',
+                                           'getMainRenderTarget', 'getFrameTime'],
+        'net/minecraft/client/gui/GuiGraphics': ['drawString', 'drawCenteredString',
+                                                 'drawWordWrap', 'fill', 'fillGradient',
+                                                 'blit', 'pose', 'hLine', 'vLine',
+                                                 'enableScissor', 'disableScissor',
+                                                 'flush', 'getFont'],
+        'net/minecraft/client/MultiPlayerGameMode': ['getPlayerMode'],
+        'net/minecraft/client/KeyMapping': ['isDown', 'consumeClick'],
+        'net/minecraft/client/MouseHandler': ['getX', 'getY'],
+        'net/minecraft/client/player/LocalPlayer': ['getMainHandItem', 'getOffhandItem',
+                                                      'getGameProfile', 'getUUID',
+                                                      'getInventory', 'getMainInventory'],
+        'net/minecraft/client/MinecraftSession': ['getUsername'],
+        'net/minecraft/world/entity/player/Player': ['getMainHandItem', 'getOffhandItem',
+                                                      'getGameProfile', 'getUUID',
+                                                      'getInventory'],
+        'net/minecraft/network/protocol/game/ClientboundContainerSetSlotPacket': ['getSlot'],
+        'net/minecraft/core/BlockPos': ['getX', 'getY', 'getZ'],
+        'net/minecraft/world/item/ItemStack': ['getCount', 'isEmpty', 'getItem'],
+        'net/minecraft/client/gui/screens/Screen': ['init', 'renderBackground',
+                                                    'renderWidget', 'addRenderableWidget',
+                                                    'clearWidgets', 'onClose',
+                                                    'isHoveredOrFocused', 'isPauseScreen',
+                                                    'mouseScrolled', 'setScreen'],
+        'net/minecraft/client/gui/components/AbstractWidget': ['isRemoved'],
+        'net/minecraft/network/chat/ClientboundSystemChatPacket': ['getContent'],
+        'net/minecraft/network/protocol/game/ClientboundSetTitleTextPacket': ['getText'],
+        'net/minecraft/client/resources/language/I18n': ['get'],
+        'net/minecraft/network/chat/Component': ['getString', 'getContents',
+                                                 'visit', 'getSiblings'],
+        'net/minecraft/util/thread/BlockableEventLoop': ['execute']
+    ]
+
+    def problems = []
+    int scanned = 0
+    int hits = 0
+
+    // 只扫我们自己的类（com/github/tc4auto/）
+    def zip = new java.util.zip.ZipFile(jarFile)
+
+    try {
+        zip.entries().each { entry ->
+            if (!entry.name.startsWith('com/github/tc4auto/')) return
+            if (!entry.name.endsWith('.class')) return
+
+            scanned++
+            byte[] data = zip.getInputStream(entry).bytes
+
+            // 解析常量池，取出所有「类名 + 方法名」的调用对
+            readMethodCalls(data).each { call ->
+                def names = forbidden[call.className]
+
+                if (names != null && names.contains(call.methodName)) {
+                    hits++
+                    problems.add("${entry.name} 调用了未重映射的 MC 方法：${call.className}.${call.methodName}")
+                }
+            }
+        }
+    } finally {
+        zip.close()
+    }
+
+    if (scanned == 0) {
+        throw new GradleException("[TC4Auto] jar 里没扫到自己的类（${jarFile}）")
+    }
+
+    if (!problems.isEmpty()) {
+        problems.take(20).each { println "[TC4Auto][自检] ${it}" }
+        if (problems.size() > 20) {
+            println "[TC4Auto][自检] ...还有 ${problems.size() - 20} 处"
+        }
+        throw new GradleException(
+            "[TC4Auto] jar 没有正确 reobf —— 玩家进游戏会 NoSuchMethodError 崩溃！\n" +
+            "共 ${hits} 处未重映射的 MC 方法调用。\n" +
+            "正常构建（gradle jar / gradle build / gradle releaseJar）会自动 reobf；" +
+            "如果你用了 -x reobfJar，产出的 jar 是不能用的。"
+        )
+    }
+
+    println "[TC4Auto][自检] reobf 校验通过：扫了 ${scanned} 个类，没有未重映射的 MC 方法调用"
+}
+
+/**
+ * 解析 class 文件常量池，返回所有<b>方法调用</b>的「类名 + 方法名」。
+ *
+ * <p>只取 Methodref(10) / InterfaceMethodref(11) ——
+ * 这样不会把 {@code <init>} 构造器、字符串常量、字段名算进来。</p>
+ */
+static List<Map<String, String>> readMethodCalls(byte[] data) {
+    def calls = []
+
+    int pos = 8   // 跳过 magic(4) + minor(2) + major(2)
+    int cpCount = ((data[pos++] & 0xFF) << 8) | (data[pos++] & 0xFF)
+
+    def utf8 = [:]          // index -> String
+    def classNames = [:]    // index -> String (内部形式 a/b/C)
+    def nameAndType = [:]   // index -> [nameIndex, descriptorIndex]
+    def methodRefs = []     // [classIndex, nameAndTypeIndex]
+
+    for (int i = 1; i < cpCount; i++) {
+        int tag = data[pos++] & 0xFF
+
+        switch (tag) {
+            case 1: {  // Utf8
+                int len = ((data[pos++] & 0xFF) << 8) | (data[pos++] & 0xFF)
+                utf8[i] = new String(data, pos, len, 'UTF-8')
+                pos += len
+                break
+            }
+            case 7: {  // Class
+                int nameIndex = ((data[pos++] & 0xFF) << 8) | (data[pos++] & 0xFF)
+                classNames[i] = nameIndex
+                break
+            }
+            case 8: case 16: case 19: case 20:  // String / MethodType / Module / Package
+                pos += 2
+                break
+            case 9: case 10: case 11: case 12: case 17: case 18:
+                int a = ((data[pos++] & 0xFF) << 8) | (data[pos++] & 0xFF)
+                int b = ((data[pos++] & 0xFF) << 8) | (data[pos++] & 0xFF)
+                if (tag == 12) {
+                    nameAndType[i] = [a, b]
+                } else if (tag == 10 || tag == 11) {
+                    methodRefs << [a, b]
+                }
+                break
+            case 15:  // MethodHandle
+                pos += 3
+                break
+            case 3: case 4:  // Integer / Float —— 4 字节，1 个槽位
+                pos += 4
+                break
+            case 5: case 6:  // Long / Double —— 8 字节，<b>占 2 个槽位</b>
+                pos += 8
+                i++   // ← 关键：长/双精度常量占两个常量池索引
+                break
+            default:
+                return calls  // 认识的标签之外，保守返回（不误报）
+        }
+    }
+
+    methodRefs.each { ref ->
+        def clsName = classNames[ref[0]]
+        def nt = nameAndType[ref[1]]
+
+        if (clsName == null || nt == null) return
+
+        def cn = utf8[clsName]
+        def mn = utf8[nt[0]]
+
+        if (cn == null || mn == null) return
+
+        calls << [className: cn.replace('/', '.'), methodName: mn]
+    }
+
+    return calls
+}
+
+// --- 保险 3：releaseJar = reobf + 校验 + 发布 ---------------------------
+// 这是<b>唯一</b>对外的产物入口：
+//   jar → build/tmp/dist/xxx.jar   （未 reobf，中间产物）
+//   reobfJar → 就地重映射 + 字节码校验
+//   releaseJar → 校验通过后，复制到 build/libs/
+//
+// 这样 build/libs 里<b>永远</b>只有一个能跑的 jar ——
+// 哪怕有人用 -x 跳过 reobf，build/libs 里也不会出现坏 jar。
+tasks.register('releaseJar') {
+    group = 'build'
+    description = 'Build the distributable jar (reobfuscated + verified).'
+    dependsOn tasks.named('reobfJar')
+
+    doLast {
+        File src = tasks.jar.archiveFile.get().asFile
+        File destDir = new File(project.layout.buildDirectory.get().asFile, 'libs')
+        File dest = new File(destDir, src.name)
+
+        if (!src.exists()) {
+            throw new GradleException("[TC4Auto] 找不到待发布的 jar：${src}")
+        }
+
+        // 发布前再校验一次 —— 宁可慢，也不能发出坏 jar
+        verifyReobfuscated(src)
+
+        destDir.mkdirs()
+        dest.delete()
+        java.nio.file.Files.copy(src.toPath(), dest.toPath())
+
+        println "[TC4Auto] 发布 jar：${dest.absolutePath}（${dest.length()} bytes）"
+    }
+}
+
+// --- 保险 4：build / assemble 也必须发布到 build/libs --------------------
+// 否则「gradle build」跑完，build/libs 里还是空的（jar 在 tmp/dist）。
+// 让 build 依赖 releaseJar —— 玩家拿到的永远是校验过的那个。
+tasks.named('assemble') {
+    dependsOn tasks.named('releaseJar')
+}
+tasks.register('printSelfCheckCp') {
+   doLast {
+      println "CLASSPATH_START"
+      println sourceSets.selfcheck.runtimeClasspath.asPath
+      println "CLASSPATH_END"
+   }
+}

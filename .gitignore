@@ -1,0 +1,70 @@
+# =====================================================================
+# TC4AutoResearch .gitignore
+# =====================================================================
+# 原则：**只提交源码和文档**，构建产物、本体 jar、缓存、日志一律不进仓库。
+#
+# 理由：
+#   - libs/ 有 35 MB 的第三方本体 jar（Thaumcraft 4.3.1）——
+#     那是别人的作品，不该由我们的仓库再分发一份；
+#     而且它的体积会把仓库撑大几十倍。
+#   - build/ 和 .gradle/ 是可再生的构建产物（26 MB + 2 MB），
+#     每次 clone 都能重新构建出来，提交它们毫无意义。
+#   - logs/ 是本地调试日志（含机器路径、玩家信息），不该公开。
+# =====================================================================
+
+# ---- 构建产物 ----
+build/
+out/
+target/
+bin/
+*.class
+
+# ---- Gradle ----
+.gradle/
+gradle-app.setting
+!gradle/wrapper/gradle-wrapper.jar
+.gradletasknamecache
+
+# ---- 依赖 jar（第三方本体，不分发）----
+libs/*.jar
+libs/**/*.jar
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
+
+# ---- 本体 jar 的解包目录（反编译参考用，2200+ 个文件，绝不能提交）----
+libs/tc4_extracted/
+libs/**/extracted/
+tc4_extracted/
+
+# ---- 本地日志 ----
+logs/
+*.log
+*.log.gz
+
+# ---- IDE ----
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.settings/
+.classpath
+.project
+nb-configuration.xml
+
+# ---- 系统 ----
+Thumbs.db
+.DS_Store
+desktop.ini
+
+# ---- 杂项 ----
+*.tmp
+*.bak
+*.orig
+*.rej
+.idea/workspace.xml
+
+# ---- 打包产物 ----
+run/
+runs/
+crash-reports/

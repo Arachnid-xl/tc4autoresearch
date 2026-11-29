@@ -1,0 +1,41 @@
+{
+  "format": 1,
+  "entries": [
+    {
+      "id": "tc4auto:auto_research_overview",
+      "research": "TC4AUTO_AUTOMATIC_RESEARCH",
+      "kind": "integration",
+      "provider": "tc4auto",
+      "provider_name": {
+        "localized": {
+          "zh_cn": "TC4AutoResearch 自动研究",
+          "en_us": "TC4AutoResearch Auto Research"
+        }
+      },
+      "text": {
+        "localized": {
+          "zh_cn": "解算目标选择：除了档位（算力/时间），还可以选择解算目标 ——「连通优先」只要连得通就行，省不省料无所谓；「省料优先」则在保证连通的前提下尽量省要素与墨水；「平衡」介于两者之间。目标与档位互相独立，可以自由组合。",
+          "en_us": "Solve goal selection: besides the tier (compute/time), you can pick a solve goal — \"Connectivity first\" only cares that it connects, \"Economy first\" saves aspects and ink while still connecting, and \"Balanced\" sits between the two. Goals and tiers are independent and freely combinable."
+        }
+      }
+    },
+    {
+      "id": "tc4auto:solve_stats",
+      "research": "TC4AUTO_AUTOMATIC_RESEARCH",
+      "kind": "integration",
+      "provider": "tc4auto",
+      "provider_name": {
+        "localized": {
+          "zh_cn": "TC4AutoResearch 自动研究",
+          "en_us": "TC4AutoResearch Auto Research"
+        }
+      },
+      "text": {
+        "localized": {
+          "zh_cn": "解算统计：装置会记录每次解算的结果与耗时。用 /tc4auto stats 查看总次数、成功率、平均耗时与平均要素消耗；用 /tc4auto stats reset 清空统计。",
+          "en_us": "Solve statistics: the apparatus records every solve attempt and its duration. Use /tc4auto stats for totals, success rate, average duration and average aspect cost; use /tc4auto stats reset to clear them."
+        }
+      }
+    }
+  ]
+}
